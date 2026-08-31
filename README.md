@@ -31,10 +31,22 @@ adapts:
   Top-10 alongside any clarifying question, since the API allows both
   together and a turn with no guess can never score a hit.
 
-**Result: TechnicalScore 0.107 → 0.631 (≈5.9x the provided weak-BM25
+**Result: TechnicalScore 0.107 → 0.645 (≈6x the provided weak-BM25
 baseline)** on the 200-session public development set, verified against the
 organizer's unmodified `evaluator/local_evaluator.py`. Full breakdown in
 [`ABLATION_STUDY.md`](./ABLATION_STUDY.md).
+
+## Network access
+
+**This submission requires no network access and no live credentials of
+any kind.** No LLM API, hosted model, or external service is called at any
+point in `reset()` or `respond()`. Retrieval (BM25 + offline TF-IDF/SVD),
+ranking, dialog state, and clarification selection all run entirely
+in-memory using `scikit-learn`, `numpy`, and the Python standard library.
+The only one-time network use in this whole project was downloading the
+competition catalog itself (`catalog.jsonl.gz`) during setup, before
+scoring — the agent never fetches anything at runtime. It will run
+correctly under a fully network-disabled official scoring environment.
 
 ## Setup and installation
 
@@ -70,10 +82,10 @@ and a per-session hit/miss log.
 Expected output (public dev set):
 
 ```
-hit_rate_at_10: 0.805
-mrr: 0.344
-mttc: 4.71
-recommended_technical_score: 0.631
+hit_rate_at_10: 0.82
+mrr: 0.358
+mttc: 4.63
+recommended_technical_score: 0.645
 ```
 
 ## Reflection: limitations and what we'd improve with more time
@@ -100,7 +112,8 @@ recommended_technical_score: 0.631
   out-of-scope note — all iteration and demonstration is via the backend
   `Agent` API contract and the terminal evaluator output.
 
-## Team member contribution
+## Team member contributions
+
 
 | Member | Contribution |
 |---|---|

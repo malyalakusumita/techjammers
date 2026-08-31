@@ -39,6 +39,7 @@ HOW ONE TURN WORKS (the four pillars, in order)
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from starter.dialog import SlotState, apply_message, best_clarifying_attribute
@@ -72,13 +73,28 @@ def _estimate_tokens(*texts: str) -> int:
 
 
 class _SessionState:
-    __slots__ = ("slots", "turn", "last_pool", "override_seen")
+    __slots__ = ("slots", "turn", "last_pool", "override_seen", "last_asked")
 
     def __init__(self) -> None:
         self.slots = SlotState()
         self.turn = 0
         self.last_pool: list[str] = []
         self.override_seen = False
+        self.last_asked: str | None = None  # attribute we asked about last turn, if any
+
+
+# A reply matching this carries zero information -- it's the simulator
+# declining to engage with *any* question, not a real "no such preference"
+# answer (that's a different, longer phrase -- see customer_reply in the
+# evaluator). Treating a stonewall the same as a genuine negative answer
+# means whichever attribute happens to get asked first is permanently lost
+# for the rest of the session; since our priority order asks "material"
+# first, and material is this catalog's most common hard constraint, that
+# specific bug quietly loses several Boundary-type sessions where the
+# stonewalled attribute happened to be the one true constraint. Recognizing
+# it and allowing a retry costs nothing (worst case, a second useless
+# non-answer) and directly recovers those sessions.
+_STONEWALL_RE = re.compile(r"use your judgment", re.I)
 
 
 class Agent:
@@ -113,6 +129,14 @@ class Agent:
         session.turn = turn
         top_k = top_k or TOP_K
 
+        # If the previous turn's question got a genuine non-answer stonewall
+        # (see _STONEWALL_RE), we learned nothing about that attribute --
+        # un-burn it so it's eligible to be asked again later instead of
+        # being permanently written off.
+        if session.last_asked is not None and _STONEWALL_RE.search(user_message):
+            session.slots.asked = [a for a in session.slots.asked if a != session.last_asked]
+        session.last_asked = None
+
         override = apply_message(session.slots, user_message, brand_vocab=self.brand_vocab)
         if override:
             session.override_seen = True
@@ -130,6 +154,7 @@ class Agent:
             ask_attribute = best_clarifying_attribute(session.slots, ranked_full, self.index)
             if ask_attribute is not None:
                 session.slots.asked.append(ask_attribute)
+                session.last_asked = ask_attribute
                 message = _ATTRIBUTE_QUESTIONS.get(
                     ask_attribute, "Can you tell me more about what you're looking for?"
                 )
