@@ -71,8 +71,14 @@ _USE_CASE_WORDS = (
     "formal event", "date night", "yoga",
 )
 _SIZE_WORDS_RE = re.compile(
-    r"\b(x{0,2}small|x{0,2}large|small|medium|large|size\s?\d{1,2}|\bxs\b|\bxl\b|\bxxl\b|\bs\b|\bm\b|\bl\b)\b",
-    re.I,
+    # NOTE: earlier versions also matched bare single letters (\bs\b, \bm\b,
+    # \bl\b) intending shirt sizes -- but that false-triggers constantly on
+    # ordinary words and contractions ("I'm" contains a standalone "m"),
+    # silently corrupting the size slot on almost every message. Bare
+    # single letters are dropped; we only trust unambiguous size words/
+    # abbreviations or an explicit "size N" pattern.
+    r"\b(xx-?small|x-?small|xx-?large|x-?large|small|medium|large|"
+    r"size\s?\d{1,2}(?:\.\d)?|\bxs\b|\bxxl\b|\bxl\b)\b", re.I
 )
 
 
@@ -221,9 +227,27 @@ def best_clarifying_attribute(
     if len(candidate_asins) <= min_pool_to_ask:
         return None  # pool is already small enough to just answer
 
+    # PRIORITY OVERRIDE: material and color are, by a wide margin, the most
+    # common hard constraints for clothing/shoe/jewelry items (almost every
+    # product has *some* material, and most have *some* color). Scoring them
+    # against every other attribute on pool-diversity alone let weaker but
+    # "more diverse-looking" attributes (like a catch-all "feature" bucket)
+    # win by default, even when material/color were the one thing the
+    # shopper would actually have an answer for. We ask about them first,
+    # before any diversity scoring, and only fall through to diversity-based
+    # selection once both are filled or have already been asked once.
+    for priority_attribute, key in (("material", "material"), ("color", "color")):
+        if state.has(priority_attribute) or state.asked.count(priority_attribute) >= 1:
+            continue
+        known = sum(1 for asin in candidate_asins if index.attributes_of(asin).get(key) is not None)
+        if known >= max(3, len(candidate_asins) * 0.05):  # some real signal exists in this pool
+            return priority_attribute
+
     best_attribute: str | None = None
     best_score = 0.0
     for attribute, key in _ATTRIBUTE_TO_KEY.items():
+        if attribute in ("material", "color"):
+            continue  # already handled above with priority, don't re-score here
         if state.has(attribute) or state.asked.count(attribute) >= 1:
             continue  # already filled, or already asked once and got no new info from it
         values = []
@@ -248,9 +272,12 @@ def best_clarifying_attribute(
         return best_attribute
 
     # Fallback: "feature"/"other" acts as a catch-all per the API contract
-    # (any descriptive, non-structured preference), useful once the
-    # structured slots (material/color/brand/budget) are exhausted or too
-    # sparse in this pool to be informative.
-    if state.asked.count("feature") < 1 and not state.has("style") and not state.has("use_case"):
+    # (any descriptive, non-structured preference). We keep coming back to
+    # this whenever the pool is still large and the structured slots
+    # (material/color/budget) are exhausted or too sparse to be informative
+    # -- every real session only has a couple of constraints to disclose, so
+    # repeated asks are how we actually surface them instead of giving up
+    # after one try.
+    if state.asked.count("feature") < 3:
         return "feature"
     return None

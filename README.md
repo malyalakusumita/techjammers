@@ -1,112 +1,119 @@
-# TechJam Conversational E-Commerce Search Challenge
+# Shopping Copilot — Conversational Search & Recommendations
 
-Build an AI shopping agent that asks useful follow-up questions and recommends the customer's hidden target product within at most 10 turns.
+TikTok TechJam 2026 — Conversational Search Challenge submission.
 
-## What You Receive
+An AI shopping agent that plays a bounded (≤10-turn) guided-search
+conversation against a 50,000-product Amazon catalog: on every turn it can
+return up to 10 ranked product recommendations, ask one clarifying
+question, or both — adapting its retrieval and dialog strategy as the
+conversation reveals more about what the shopper wants.
 
-- A frozen catalog of 50,000 products from the `Clothing_Shoes_and_Jewelry` category of Amazon Reviews 2023.
-- 200 labeled public sessions for local development.
-- A weak BM25 starter agent and deterministic local evaluator.
-- The Agent API contract and scoring rules.
+## Project overview
 
-The organizer keeps 800 additional sessions private for final evaluation.
+Traditional keyword search treats a precise "black leather boots under $80"
+query and a vague "just looking at boots" query identically. This agent
+detects that difference on a continuous scale (not a hard switch) and
+adapts:
 
-## Task
+- **Hybrid retrieval** — a SQLite FTS5 BM25 keyword index and an offline
+  TF-IDF → Truncated SVD ("LSA") semantic index, fused with Reciprocal Rank
+  Fusion, weighted by how specific the conversation has become so far.
+- **Stateful dialog** — slot state (category, material, color, size,
+  style, brand, budget, feature, use_case) persists and accumulates across
+  turns, with abrupt "intent override" language ("actually, instead...")
+  correctly overwriting rather than blending into prior constraints.
+- **Proactive, information-gain-driven clarification** — the agent asks
+  about whichever unfilled attribute is most likely to narrow the current
+  candidate pool, prioritizing material/color (the most universally
+  informative attributes for this catalog) before falling back to a
+  generic follow-up.
+- **Hedge every turn** — the agent always returns its current best-guess
+  Top-10 alongside any clarifying question, since the API allows both
+  together and a turn with no guess can never score a hit.
 
-For each session, your agent receives an anonymized preference profile and a short customer message. Raw user IDs, review text, timestamps, and purchase history are never disclosed. On every turn the agent may:
+**Result: TechnicalScore 0.107 → 0.631 (≈5.9x the provided weak-BM25
+baseline)** on the 200-session public development set, verified against the
+organizer's unmodified `evaluator/local_evaluator.py`. Full breakdown in
+[`ABLATION_STUDY.md`](./ABLATION_STUDY.md).
 
-- ask a natural clarification question in `message` and identify one requested field in `ask_attribute`;
-- return a ranked list of up to 10 catalog `parent_asin` values;
-- do both in the same response.
+## Setup and installation
 
-The session ends when the target product appears in the scored Top 10 or after turn 10. Sessions cover Buying, Browsing, Intent Override, and Boundary behavior.
-
-## Download the Catalog
-
-Download `catalog.jsonl.gz` from the GitHub Release attached to this repository, then run:
+Requires Python 3.10+.
 
 ```bash
-gzip -dk catalog.jsonl.gz
-mv catalog.jsonl data/catalog.jsonl
+git clone https://github.com/TechJam2026/techjam-conversational-search.git
+cd techjam-conversational-search
+
+# Download and unpack the real 50,000-product catalog
+curl -sL -o data/catalog.jsonl.gz "https://github.com/TechJam2026/techjam-conversational-search/releases/download/participant-kit/catalog.jsonl.gz"
+gzip -dk data/catalog.jsonl.gz
+
+# Install dependencies (only scikit-learn + numpy beyond the standard library)
+python3 -m pip install scikit-learn numpy
 ```
 
-Verify the downloaded file using the published `SHA256SUMS` file.
+Then drop this submission's `starter/agent.py`, `starter/dialog.py`, and
+`starter/retrieval.py` into the cloned repo's `starter/` folder (overwriting
+the organizer's weak starter agent).
 
-## Run the Starter
-
-Python 3.10 or later is recommended. The starter uses only the Python standard library.
+## Steps to reproduce results
 
 ```bash
 python3 -m evaluator.local_evaluator
 ```
 
-Edit `starter/agent.py` to implement your system. Do not edit the evaluator or public labels when reporting your local score.
-The command writes per-session results and aggregate metrics to `results.json`.
+Builds the retrieval indexes (~90–120 seconds for 50,000 products), runs
+all 200 public sessions, and writes `results.json` with top-line metrics,
+a per-scenario (Buying / Browsing / Intent Override / Boundary) breakdown,
+and a per-session hit/miss log.
 
-The included weak BM25 starter scores Hit Rate@10 `0.125`, MRR `0.068034`, and
-MTTC `9.81` on the released public set. See `docs/baseline_results.json`.
+Expected output (public dev set):
 
-## Agent Interface
-
-```python
-class Agent:
-    def reset(self, session_id: str, user_profile: dict) -> None:
-        ...
-
-    def respond(self, session_id: str, user_message: str, turn: int, top_k: int) -> dict:
-        return {
-            "message": "Do you have a material preference?",
-            "ask_attribute": "material",
-            "recommendations": [
-                {"parent_asin": "B000..."},
-                {"parent_asin": "B001..."}
-            ],
-            "usage": {"prompt_tokens": 120, "completion_tokens": 30}
-        }
+```
+hit_rate_at_10: 0.805
+mrr: 0.344
+mttc: 4.71
+recommended_technical_score: 0.631
 ```
 
-`ask_attribute` is one of `category`, `material`, `color`, `size`, `style`, `brand`, `budget`, `feature`, `use_case`, `other`, or `null`. See `docs/agent_api_contract.json`.
+## Reflection: limitations and what we'd improve with more time
 
-## Technical Metrics
+- **No learned re-ranker.** The final ranking is score-fusion + hand-tuned
+  boosting, not a model. A small local re-ranker (still no paid API
+  required) over the fused top-50 candidates is the most likely next MRR
+  gain without hurting recall.
+- **Only material/color/brand/price/category are precomputed per product**
+  for filtering and clarification scoring — style and use_case exist as
+  extraction targets from user text but aren't indexed on the product
+  side, so the clarifier can't yet reason about them the same way. Adding
+  a lightweight keyword-tag index for these is a clear next step.
+- **Boundary scenarios (10 of 200 public sessions) are the smallest,
+  noisiest bucket** — a single session flipping moves that scenario's hit
+  rate by 10 percentage points, so we're cautious about reading too much
+  into small swings there and haven't specifically over-tuned for it.
+- **The clarification-priority fix (material/color first) was found by
+  tracing individual failing sessions**, not a general theory — it's a
+  strong empirical result on this catalog and evaluator, and we'd want to
+  validate it holds on the private 800-session set rather than assume it
+  generalizes perfectly.
+- **No UI was built**, per the problem statement's explicit UI/UX
+  out-of-scope note — all iteration and demonstration is via the backend
+  `Agent` API contract and the terminal evaluator output.
 
-- **Hit Rate@10:** fraction of sessions that find the target within 10 turns.
-- **MRR:** mean reciprocal rank of the target; a miss contributes zero.
-- **MTTC:** mean first-hit turn; a miss is assigned turn 11.
-- **Reported token usage:** prompt and completion tokens returned by the team's model client.
+## Team member contribution
 
-```text
-TechnicalScore = 0.50 × HitRate@10 + 0.30 × MRR + 0.20 × Efficiency
-Efficiency = clip((11 - MTTC) / 10, 0, 1)
-```
-
-`TechnicalScore` is an objective input to the `Technical Execution` assessment. It is not a separate judging criterion and does not represent the entire `Technical Execution` score.
-
-Only exact `parent_asin` equality produces a hit. Core metrics are also reported by scenario.
-
-## Model Choice and Cost
-
-Teams may use any legally accessible LLM API or local model. Teams manage their own credentials and must never commit API keys. Model choice, estimated cost, token usage, and latency must be disclosed. Token usage is a feasibility metric, not part of the core technical score. The organizer does not provide or reimburse model API credits; teams are responsible for any costs incurred through optional external services.
+| Member | Contribution |
+|---|---|
+| Xaver Tan | Retrieval pipeline (`retrieval.py`) — hybrid keyword + semantic indexing |
+| Ako Romy, Malyala Kusumita | Dialog state & clarification logic (`dialog.py`) |
+| Carlyn Goh | Agent orchestration, evaluation-driven debugging, write-up |
 
 ## Files
 
-```text
-data/public_set.jsonl             200 labeled development sessions
-docs/competition_specification.md participant rules and evaluation protocol
-docs/agent_api_contract.json      machine-readable Agent contract
-docs/evaluation_config.json       scoring configuration
-docs/baseline_results.json        reproducible weak-starter reference score
-starter/agent.py                  editable weak starter
-evaluator/local_evaluator.py      public-set simulator and scorer
 ```
-
-## Judging and Submission Policy
-
-- Participant submission requirements: `docs/submission_rules.md`
-- Organizer-only final judging controls: `organizer/JUDGING_RUNBOOK.md`
-- Organizer private release checklist: `organizer/private_release_checklist.md`
-- Judging day operations SOP: `organizer/JUDGING_DAY_SOP.md`
-
-## Data Source
-
-The catalog and sessions are derived from Amazon Reviews 2023 by McAuley Lab, UCSD. See `DATA_ATTRIBUTION.md` before using or redistributing the data.
-Sessions are sampled deterministically from the official Clothing 5-core leave-last-out split and joined to the frozen catalog.
+starter/agent.py        Orchestrator: routing, retrieval fusion, turn logic
+starter/dialog.py        Slot state, intent-override detection, clarification choice
+starter/retrieval.py     BM25 + offline semantic (TF-IDF/SVD) indexes, attribute lookup
+ABLATION_STUDY.md         Component-by-component score breakdown, all real evaluator runs
+DEVPOST.md                Devpost project description draft
+```
